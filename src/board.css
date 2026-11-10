@@ -75,7 +75,7 @@
 .bd-cols.is-drag .bd-card.is-dragging { pointer-events: auto; }
 
 /* detalle de tarjeta */
-.sheet.bd-sheet { width: min(760px, 100%); }
+.sheet.bd-sheet { width: min(760px, 100%); position: relative; }
 .sheet.bd-sheet.is-narrow { width: min(520px, 100%); }
 .sheet.bd-sheet > header { display: flex; align-items: center; gap: 10px; padding: 18px 22px 8px; }
 .sheet .x { flex: none; width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 50%; cursor: pointer; }
@@ -94,11 +94,11 @@
 .bd-pick li button { width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: #f4ebdd; font: 500 0.9rem var(--sans); text-align: left; cursor: pointer; }
 .bd-pick li button:hover, .bd-pick li button:focus-visible { background: rgba(255, 255, 255, 0.1); outline: none; }
 .bd-pick li.none { padding: 8px 10px; font-size: 0.86rem; color: rgba(244, 235, 221, 0.55); }
-.bd-comments { display: grid; gap: 10px; padding-top: 6px; border-top: 1px solid rgba(244, 235, 221, 0.12); }
-.bd-comments h3 { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font: 600 0.78rem var(--sans); letter-spacing: 0.1em; text-transform: uppercase; color: rgba(244, 235, 221, 0.75); }
-.bd-comments h3 em { font-style: normal; padding: 1px 9px; border-radius: 999px; background: rgba(239, 157, 37, 0.25); color: #ffd27a; }
-.bd-comments .none { margin: 0; font-size: 0.88rem; color: rgba(244, 235, 221, 0.5); }
-.bd-comments .err { flex: none; }
+.bd-comments, .bd-images { display: grid; gap: 10px; padding-top: 6px; border-top: 1px solid rgba(244, 235, 221, 0.12); }
+.bd-comments h3, .bd-images h3 { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font: 600 0.78rem var(--sans); letter-spacing: 0.1em; text-transform: uppercase; color: rgba(244, 235, 221, 0.75); }
+.bd-comments h3 em, .bd-images h3 em { font-style: normal; padding: 1px 9px; border-radius: 999px; background: rgba(239, 157, 37, 0.25); color: #ffd27a; }
+.bd-comments .none, .bd-images .none { margin: 0; font-size: 0.88rem; color: rgba(244, 235, 221, 0.5); }
+.bd-comments .err, .bd-images .err { flex: none; }
 .bd-comments ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 12px; }
 .bd-comments li { display: grid; grid-template-columns: 30px 1fr; gap: 10px; align-items: start; }
 .bd-comments li > div { min-width: 0; display: grid; gap: 4px; }
@@ -109,6 +109,18 @@
 .bd-cm-actions .add { padding: 3px 10px; font-size: 0.78rem; }
 .bd-cm-new { display: grid; gap: 8px; justify-items: end; }
 .bd-cm-new .primary { padding: 8px 16px; }
+
+/* imagenes de la tarjeta */
+.bd-images ul { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; }
+.bd-images li { display: grid; gap: 4px; min-width: 0; }
+.bd-img-thumb { aspect-ratio: 1; padding: 0; border: 1px solid rgba(244, 235, 221, 0.2); border-radius: 12px; overflow: hidden; background: rgba(255, 255, 255, 0.06); cursor: zoom-in; }
+.bd-img-thumb:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.bd-img-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.bd-images li .add { padding: 3px 10px; font-size: 0.78rem; justify-self: start; }
+.bd-img-up { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.bd-zoom { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 56px 16px 16px; border-radius: 22px; background: rgba(10, 7, 4, 0.94); }
+.bd-zoom img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 10px; }
+.bd-zoom .x { position: absolute; top: 12px; right: 12px; }
 .bd-arch { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
 .bd-arch li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 12px; background: rgba(255, 255, 255, 0.05); }
 .bd-arch-t { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: #f4ebdd; font: 600 0.92rem var(--sans); text-align: left; cursor: pointer; overflow-wrap: anywhere; }

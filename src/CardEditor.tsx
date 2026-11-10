@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon } from './ui'
+import TenantImg from './TenantImg'
 import { Blobvatar } from './blob'
 import { useModal } from './useModal'
 import { useSession } from './session'
@@ -14,17 +15,23 @@ import {
   archiveCard,
   deleteCard,
   editComment,
+  MAX_IMAGES,
   fetchCard,
+  imageUrl,
   loadComments,
+  loadImages,
   loadMembers,
   moveCard,
   removeComment,
+  removeImage,
   subscribeCard,
   updateCard,
+  uploadImage,
   useBoard,
   type Card,
   type CardPatch,
   type Comment,
+  type Image,
   type Priority,
 } from './boardData'
 
@@ -49,7 +56,8 @@ const msg = (e: unknown, fallback: string) => (e instanceof Error ? e.message : 
 /** Detalle de una tarjeta (modal): datos editables con If-Match, mover a otra columna, archivar, eliminar y comentarios. */
 export default function CardEditor({ cardId, onClose }: { cardId: string; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
-  useModal(ref, onClose)
+  const [zoom, setZoom] = useState<Image | null>(null) // imagen en grande: Escape la cierra a ella, no al editor
+  useModal(ref, () => (zoom ? setZoom(null) : onClose()))
   const session = useSession()
   const { board, members } = useBoard()
   const clients = useClients()
@@ -108,13 +116,29 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
       (e) => setCErr(msg(e, 'No se pudieron cargar los comentarios.')),
     )
 
+  // imagenes
+  const [images, setImages] = useState<Image[] | null>(null)
+  const [iErr, setIErr] = useState('')
+  const [upload, setUpload] = useState<{ done: number; total: number } | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const loadI = () =>
+    loadImages(cardId).then(
+      (l) => {
+        setImages(l)
+        setIErr('')
+      },
+      (e) => setIErr(msg(e, 'No se pudieron cargar las imágenes.')),
+    )
+
   useEffect(() => {
     void refresh()
     void loadC()
+    void loadI()
     loadMembers().catch(() => {})
     return subscribeCard(cardId, () => {
       void refresh()
       void loadC()
+      void loadI()
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cardId])
@@ -170,7 +194,7 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
     }, 'No se pudo archivar la tarjeta.')
   const remove = () => {
     if (!card) return
-    if (!window.confirm(`¿Eliminar la tarjeta "${card.title}"?\n\nIrá a la papelera junto con sus comentarios y podrás restaurarla desde «Papelera y archivo».`)) return
+    if (!window.confirm(`¿Eliminar la tarjeta "${card.title}"?\n\nIrá a la papelera junto con sus comentarios e imágenes y podrás restaurarla desde «Papelera y archivo».`)) return
     void run(async () => {
       await deleteCard(cardId)
       close.current()
@@ -214,6 +238,34 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
       setCErr('')
     } catch (e) {
       setCErr(msg(e, 'No se pudo eliminar el comentario.'))
+    }
+  }
+
+  const pickImages = async (files: FileList | null) => {
+    const list = [...(files ?? [])]
+    if (!list.length || upload) return
+    setIErr('')
+    setUpload({ done: 0, total: list.length })
+    try {
+      for (const f of list) {
+        const im = await uploadImage(cardId, f) // una por una; se detiene en el primer error (p. ej. el tope de 10)
+        setImages((l) => (l && l.some((x) => x.id === im.id) ? l : [...(l ?? []), im]))
+        setUpload((u) => u && { ...u, done: u.done + 1 })
+      }
+    } catch (e) {
+      setIErr(msg(e, 'No se pudo subir la imagen.'))
+    } finally {
+      setUpload(null)
+    }
+  }
+  const dropImage = async (im: Image) => {
+    if (!window.confirm('¿Eliminar esta imagen?\n\nEs definitivo: no pasa por la papelera.')) return
+    try {
+      await removeImage(cardId, im.id)
+      setImages((l) => l && l.filter((x) => x.id !== im.id))
+      setIErr('')
+    } catch (e) {
+      setIErr(msg(e, 'No se pudo eliminar la imagen.'))
     }
   }
 
@@ -370,6 +422,65 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
                 Creada por {card.createdBy.name} {ago(card.createdAt)}
               </p>
 
+              <section className="bd-images" aria-labelledby="bc-im">
+                <h3 id="bc-im">
+                  Imágenes {images && <em>{images.length}</em>}
+                </h3>
+                {iErr && (
+                  <p className="err" role="alert">
+                    {iErr}
+                  </p>
+                )}
+                {!images ? (
+                  <p className="none" role="status">
+                    Cargando imágenes…
+                  </p>
+                ) : images.length === 0 ? (
+                  <p className="none">Aún no hay imágenes.</p>
+                ) : (
+                  <ul>
+                    {images.map((im) => {
+                      const canDelete = !!session && (im.uploadedBy.id === session.id || session.role === 'ADMIN')
+                      return (
+                        <li key={im.id}>
+                          <button type="button" className="bd-img-thumb" onClick={() => setZoom(im)} aria-label={`Ver ${im.filename} en grande`} title={im.filename}>
+                            <TenantImg src={imageUrl(im.id)} alt={im.filename} />
+                          </button>
+                          {canDelete && (
+                            <button type="button" className="add" onClick={() => void dropImage(im)}>
+                              Eliminar
+                            </button>
+                          )}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+                <div className="bd-img-up">
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      void pickImages(e.target.files)
+                      e.target.value = ''
+                    }}
+                  />
+                  <button type="button" className="add" disabled={!!upload || !images || images.length >= MAX_IMAGES} onClick={() => fileRef.current?.click()}>
+                    <Icon name="plus" size={15} />
+                    Subir imágenes
+                  </button>
+                  {upload && (
+                    <span className="none" role="status">
+                      Subiendo {Math.min(upload.done + 1, upload.total)} de {upload.total}…
+                    </span>
+                  )}
+                  {images && images.length >= MAX_IMAGES && !upload && <span className="none">Máximo {MAX_IMAGES} imágenes por tarjeta.</span>}
+                </div>
+              </section>
+
               <section className="bd-comments" aria-labelledby="bc-cm">
                 <h3 id="bc-cm">
                   Comentarios {comments && <em>{comments.length}</em>}
@@ -492,6 +603,15 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
               </button>
             </footer>
           </>
+        )}
+
+        {zoom && (
+          <div className="bd-zoom" role="dialog" aria-modal="true" aria-label="Imagen en grande" onMouseDown={(e) => e.target === e.currentTarget && setZoom(null)}>
+            <button type="button" className="x" onClick={() => setZoom(null)} aria-label="Cerrar la imagen" autoFocus>
+              <Icon name="close" size={18} />
+            </button>
+            <TenantImg src={imageUrl(zoom.id)} alt={zoom.filename} />
+          </div>
         )}
       </div>
     </div>,

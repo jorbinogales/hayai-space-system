@@ -71,6 +71,7 @@ export function createApp() {
   api.use(csrf)
   api.post('/cobros/:id/comprobante', express.json({ limit: '6mb' })) // la imagen viaja en base64 (hasta 4 MB)
   api.post('/clients/:id/logo', express.json({ limit: '6mb' })) // el logo del cliente tambien viaja en base64 (hasta 4 MB)
+  api.post('/board/cards/:id/images', express.json({ limit: '6mb' })) // las imagenes de una tarjeta del tablero tambien (hasta 4 MB)
   api.use(express.json({ limit: '100kb' }))
   api.use(conflictGuard) // If-Match: no pisar lo que cambió mientras alguien editaba
   api.use('/auth', authRouter)

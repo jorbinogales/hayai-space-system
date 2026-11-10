@@ -105,6 +105,12 @@ function CardView({ card, onOpen, onDragStart, onDragEnd, onKeyMove, dragging }:
               {card.comments}
             </span>
           )}
+          {card.images > 0 && (
+            <span className="bd-cm" title={`${card.images} ${card.images === 1 ? 'imagen' : 'imágenes'}`}>
+              <Icon name="image" size={12} />
+              {card.images}
+            </span>
+          )}
           {card.assignee && (
             <span className="bd-who" title={`Responsable: ${card.assignee.name}`}>
               <Blobvatar seed={card.assignee.avatar} size={24} />

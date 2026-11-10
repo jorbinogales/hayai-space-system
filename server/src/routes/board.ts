@@ -2,11 +2,12 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import {
-  addComment, archivedCards, board, boardMembers, card, createCard, createColumn, deleteComment, description, editComment, listComments, moveCard, priority, setArchived, updateCard, updateColumn,
+  addComment, addImage, archivedCards, board, boardMembers, card, createCard, createColumn, deleteComment, deleteImage, description, editComment, imageFile, listComments, listImages, moveCard, priority, setArchived, updateCard, updateColumn,
 } from '../services/tablero.ts'
+import { LOGO_EXT, MAX_LOGO_BYTES, sniffLogo } from '../clientLogo.ts'
 import { pool } from '../db.ts'
 import { sendToTrash } from '../trash.ts'
-import { id, idParam, isoDate, parse, text } from '../util.ts'
+import { HttpError, id, idParam, isoDate, parse, text } from '../util.ts'
 
 export const boardRouter = Router()
 
@@ -96,5 +97,38 @@ boardRouter.patch('/comments/:id', async (req, res) => {
 })
 boardRouter.delete('/comments/:id', async (req, res) => {
   await deleteComment(req.user!, idParam(req.params.id))
+  res.status(204).end()
+})
+
+// ---------- imágenes (la imagen vive en la BD: board_card_images; mismas reglas que el logo del cliente) ----------
+boardRouter.get('/cards/:id/images', async (req, res) => {
+  res.json(await listImages(idParam(req.params.id)))
+})
+boardRouter.post('/cards/:id/images', async (req, res) => {
+  const b = parse(
+    z.strictObject({
+      imageBase64: z.string('imageBase64 es obligatoria').min(100, 'La imagen está vacía o incompleta').max(6_000_000, 'Imagen demasiado grande (máximo 4 MB)'),
+      filename: text(120).optional(),
+    }),
+    req.body,
+  )
+  const buf = Buffer.from(b.imageBase64.replace(/^data:[^;]+;base64,/, ''), 'base64')
+  if (buf.length > MAX_LOGO_BYTES) throw new HttpError(413, 'Imagen demasiado grande (máximo 4 MB)')
+  const mime = sniffLogo(buf)
+  if (!mime) throw new HttpError(400, 'imageBase64: solo se aceptan imágenes PNG, JPEG o WebP')
+  const filename = (b.filename ?? `imagen.${LOGO_EXT[mime]}`).replace(/[\r\n"\\/]/g, '_')
+  res.status(201).json(await addImage(req.user!, idParam(req.params.id), { filename, mime, data: buf }))
+})
+boardRouter.get('/images/:id', async (req, res) => {
+  const f = await imageFile(idParam(req.params.id))
+  res.setHeader('Content-Type', f.mime)
+  // filename* (RFC 5987): Node rechaza cabeceras con caracteres fuera de latin1 (p. ej. el U+202F de las capturas de macOS) y daría 500
+  res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(f.filename)}`)
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox")
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable') // una imagen no cambia nunca por id
+  res.send(f.data)
+})
+boardRouter.delete('/images/:id', async (req, res) => {
+  await deleteImage(req.user!, idParam(req.params.id))
   res.status(204).end()
 })

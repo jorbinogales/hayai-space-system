@@ -70,7 +70,8 @@ async function slot(c: PoolClient, kind: keyof typeof ORDER, parentId: string, a
 // ---------- lectura ----------
 const CARD_SELECT = `SELECT k.id, k.column_id, k.position, k.title, k.description, k.priority, k.due_date, k.archived_at, k.created_at, k.updated_at,
     cu.id AS by_id, cu.name AS by_name, au.id AS a_id, au.name AS a_name, au.avatar AS a_avatar, cl.id AS c_id, cl.name AS c_name,
-    (SELECT count(*)::int FROM board_card_comments m WHERE m.tenant_id = k.tenant_id AND m.card_id = k.id) AS comments
+    (SELECT count(*)::int FROM board_card_comments m WHERE m.tenant_id = k.tenant_id AND m.card_id = k.id) AS comments,
+    (SELECT count(*)::int FROM board_card_images i WHERE i.tenant_id = k.tenant_id AND i.card_id = k.id) AS images
   FROM board_cards k JOIN users cu ON cu.id = k.created_by LEFT JOIN users au ON au.id = k.assignee_id
   LEFT JOIN clients cl ON cl.tenant_id = k.tenant_id AND cl.id = k.client_id`
 
@@ -87,6 +88,7 @@ const cardOut = (r: any) => ({
   assignee: r.a_id ? { id: r.a_id as string, name: r.a_name as string, avatar: r.a_avatar as string } : null,
   client: r.c_id ? { id: r.c_id as string, name: r.c_name as string } : null,
   comments: r.comments as number,
+  images: r.images as number,
   createdBy: { id: r.by_id as string, name: r.by_name as string },
   createdAt: stamp(r.created_at)!,
   updatedAt: stamp(r.updated_at)!, // versión del contenido: va en If-Match al editar
@@ -276,6 +278,69 @@ export const deleteComment = (actor: Actor, commentId: string) =>
     await c.query('DELETE FROM board_card_comments WHERE tenant_id = $1 AND id = $2', [tid(), commentId])
   })
 
+// ---------- imágenes (migración 041) ----------
+// La imagen vive en la BD. Las de una tarjeta en la papelera siguen en la tabla: por eso TODA lectura o borrado por id de imagen
+// hace JOIN a board_cards (tarjeta viva). Los listados llevan solo metadatos, nunca `data`.
+export const MAX_IMAGES = 10
+const IMAGE_SELECT = `SELECT i.id, i.card_id, i.filename, i.mime, i.size, i.created_at, u.id AS u_id, u.name AS u_name
+  FROM board_card_images i JOIN users u ON u.id = i.uploaded_by`
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const imageOut = (r: any) => ({
+  id: r.id as string,
+  cardId: r.card_id as string,
+  filename: r.filename as string,
+  mime: r.mime as string,
+  size: r.size as number,
+  uploadedBy: { id: r.u_id as string, name: r.u_name as string },
+  createdAt: stamp(r.created_at)!,
+})
+export type Image = ReturnType<typeof imageOut>
+
+export async function listImages(cardId: string): Promise<Image[]> {
+  await card(pool, cardId) // 404 si no es de este tenant
+  return (await pool.query(`${IMAGE_SELECT} WHERE i.tenant_id = $1 AND i.card_id = $2 ORDER BY i.created_at, i.id`, [tid(), cardId])).rows.map(imageOut)
+}
+
+export async function addImage(actor: Actor, cardId: string, f: { filename: string; mime: string; data: Buffer }): Promise<Image> {
+  return tx(async (c) => {
+    // Con la tarjeta bloqueada, dos subidas a la vez no pasan del tope.
+    if (!(await c.query('SELECT 1 FROM board_cards WHERE tenant_id = $1 AND id = $2 FOR NO KEY UPDATE', [tid(), cardId])).rowCount) throw new HttpError(404, 'Tarjeta no encontrada')
+    const n = (await c.query('SELECT count(*)::int AS n FROM board_card_images WHERE tenant_id = $1 AND card_id = $2', [tid(), cardId])).rows[0].n as number
+    if (n >= MAX_IMAGES) throw new HttpError(400, `Una tarjeta admite hasta ${MAX_IMAGES} imágenes: borra alguna antes de subir otra`, { codigo: 'max_imagenes' })
+    const { rows } = await c.query(
+      'INSERT INTO board_card_images (tenant_id, card_id, filename, mime, size, data, uploaded_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id',
+      [tid(), cardId, f.filename, f.mime, f.data.length, f.data, actor.id],
+    )
+    return imageOut((await c.query(`${IMAGE_SELECT} WHERE i.tenant_id = $1 AND i.id = $2`, [tid(), rows[0].id])).rows[0])
+  })
+}
+
+/** El archivo para servirlo. 404 si la imagen no existe, es de otro tenant o su tarjeta está en la papelera. */
+export async function imageFile(imageId: string): Promise<{ data: Buffer; mime: string; filename: string }> {
+  const r = (
+    await pool.query(
+      'SELECT i.data, i.mime, i.filename FROM board_card_images i JOIN board_cards k ON k.tenant_id = i.tenant_id AND k.id = i.card_id WHERE i.tenant_id = $1 AND i.id = $2',
+      [tid(), imageId],
+    )
+  ).rows[0]
+  if (!r) throw new HttpError(404, 'Imagen no encontrada')
+  return { data: r.data as Buffer, mime: r.mime as string, filename: r.filename as string }
+}
+
+/** Borrar una imagen: solo quien la subió o un ADMIN (403 si no). Definitivo, sin papelera. No toca board_cards.updated_at. */
+export const deleteImage = (actor: Actor, imageId: string) =>
+  tx(async (c) => {
+    const m = (
+      await c.query(
+        'SELECT i.uploaded_by FROM board_card_images i JOIN board_cards k ON k.tenant_id = i.tenant_id AND k.id = i.card_id WHERE i.tenant_id = $1 AND i.id = $2 FOR UPDATE OF i',
+        [tid(), imageId],
+      )
+    ).rows[0]
+    if (!m) throw new HttpError(404, 'Imagen no encontrada')
+    if (m.uploaded_by !== actor.id && actor.role !== 'ADMIN') throw new HttpError(403, 'Solo quien subió la imagen o un administrador puede borrarla')
+    await c.query('DELETE FROM board_card_images WHERE tenant_id = $1 AND id = $2', [tid(), imageId])
+  })
+
 // ---------- API v1 y MCP (español, snake_case; el responsable va por nombre, como en tareas) ----------
 const tarjetaEs = (k: Card) => ({
   id: k.id,
@@ -288,6 +353,7 @@ const tarjetaEs = (k: Card) => ({
   responsable: k.assignee && { id: k.assignee.id, nombre: k.assignee.name },
   cliente: k.client && { id: k.client.id, nombre: k.client.name },
   comentarios: k.comments,
+  imagenes: k.images,
   creada_por: k.createdBy.name,
   creada_el: k.createdAt,
   actualizado_el: k.updatedAt,

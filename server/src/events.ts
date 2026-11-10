@@ -59,9 +59,9 @@ function broadcastProyecto(p: { op?: unknown; seccion?: unknown; proyecto_id?: u
 }
 
 // Tablero (migración 040): el aviso del trigger { op, seccion, id, tenant_id } va tal cual, sin datos, a las pestañas del tenant con el
-// módulo tablero. id = la columna (seccion 'columnas') o la tarjeta ('tarjetas' y 'comentarios'). Sin `id:` en el frame, como el chat.
+// módulo tablero. id = la columna (seccion 'columnas') o la tarjeta ('tarjetas', 'comentarios' e 'imagenes'). Sin `id:` en el frame, como el chat.
 export const TABLERO_CHANNEL = 'tablero'
-const TABLERO_SECCIONES = new Set(['columnas', 'tarjetas', 'comentarios'])
+const TABLERO_SECCIONES = new Set(['columnas', 'tarjetas', 'comentarios', 'imagenes'])
 function broadcastTablero(p: { op?: unknown; seccion?: unknown; id?: unknown; tenant_id?: unknown }) {
   if (typeof p.seccion !== 'string' || !TABLERO_SECCIONES.has(p.seccion) || typeof p.id !== 'string' || !UUID.test(p.id) || typeof p.tenant_id !== 'string') return
   const data = { op: p.op === 'nuevo' || p.op === 'borrado' ? p.op : 'editado', seccion: p.seccion, id: p.id }

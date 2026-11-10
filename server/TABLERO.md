@@ -1,6 +1,6 @@
 # Tablero (kanban): contrato para el frontend
 
-Esquema: `server/db/migrations/040_tablero.sql`. Módulo `tablero`. Un tablero por tenant, con 4 columnas por defecto (las siembra la BD).
+Esquema: `server/db/migrations/040_tablero.sql` (imágenes: `041_tablero_imagenes.sql`). Módulo `tablero`. Un tablero por tenant, con 4 columnas por defecto (las siembra la BD).
 Todas las rutas van bajo `/api/board`, con `X-Tenant-Id` (ver `MULTITENANT.md`). Sin el módulo: `403 {codigo:'modulo_sin_acceso', modulo:'tablero'}`.
 Un id de otro tenant (tarjeta, columna, cliente) responde **404**. Errores: `{ error, codigo? }`.
 
@@ -10,9 +10,10 @@ Un id de otro tenant (tarjeta, columna, cliente) responde **404**. Errores: `{ e
 Board   = { id, name, columns: Column[] }                       // columnas en orden; cada una con sus tarjetas NO archivadas en orden
 Column  = { id, name, position, cards?: Card[] }                // cards solo en GET /board
 Card    = { id, columnId, position, title, description: string|null, priority: 'baja'|'media'|'alta'|'urgente', dueDate: 'AAAA-MM-DD'|null,
-            archivedAt: ISO|null, assignee: {id, name, avatar}|null, client: {id, name}|null, comments: number,
+            archivedAt: ISO|null, assignee: {id, name, avatar}|null, client: {id, name}|null, comments: number, images: number,
             createdBy: {id, name}, createdAt: ISO, updatedAt: ISO }   // updatedAt = versión del CONTENIDO (If-Match)
 Comment = { id, cardId, author: {id, name, avatar}, body, editedAt: ISO|null, createdAt: ISO }
+Image   = { id, cardId, filename, mime: 'image/png'|'image/jpeg'|'image/webp', size: bytes, uploadedBy: {id, name}, createdAt: ISO }   // solo metadatos
 ```
 
 `position` es informativo: el orden es el de los arrays. Nunca lo mande el navegador.
@@ -45,6 +46,18 @@ Crear o mover recibe `afterId` = el id del elemento (de la columna destino / del
 | `POST /board/cards/:id/comments` | `{body (≤4000)}` | 201 `Comment` |
 | `PATCH /board/comments/:id` | `{body}` | `Comment` (marca `editedAt`) · 403 si no es el autor ni ADMIN |
 | `DELETE /board/comments/:id` | — | 204 (definitivo) · 403 si no es el autor ni ADMIN |
+| `GET /board/cards/:id/images` | — | `Image[]` (de la más vieja a la más nueva; sin los bytes) |
+| `POST /board/cards/:id/images` | `{imageBase64, filename? (≤120)}` | 201 `Image` · 400 si no es PNG/JPEG/WebP o `{codigo:'max_imagenes'}` con 10 ya · 413 si pasa de 4 MB |
+| `GET /board/images/:id` | — | el archivo (`Content-Type` real, `inline`, `Cache-Control: private, max-age=31536000, immutable`: una imagen no cambia por id) |
+| `DELETE /board/images/:id` | — | 204 (definitivo) · 403 si no la subió él ni es ADMIN |
+
+Imágenes:
+- Hasta **10 por tarjeta** (el servidor cuenta con la tarjeta bloqueada: dos subidas a la vez no lo pasan). PNG, JPEG o WebP de hasta 4 MB;
+  el tipo se verifica por los bytes, no por lo que diga el cliente. `imageBase64` admite el prefijo `data:...;base64,`; sin `filename` queda `imagen.<ext>`.
+- Un `<img src>` no manda `X-Tenant-Id`: baja el archivo con `fetchBlob` (`TenantImg`).
+- Subir o borrar una imagen **no** cambia `updatedAt` de la tarjeta (If-Match); `Card.images` es el contador.
+- Papelera: las imágenes **no** viajan en la foto de `trash`. Con la tarjeta (o su columna) en la papelera siguen en la tabla pero no se sirven
+  (404 al listar, bajar o borrar); al restaurar la tarjeta vuelven solas; al purgarla o vencer, un trigger de la 041 las borra.
 
 Notas:
 - En PATCH, campo ausente = no cambia; `null` = lo borra (`description`, `assigneeId`, `clientId`, `dueDate`). `description: ''` = sin descripción.
@@ -67,15 +80,16 @@ En el mismo `GET /api/events?tenant=<id>`, solo para quien tiene el módulo `tab
 
 ```
 event: tablero
-data: {"op":"nuevo"|"editado"|"borrado","seccion":"columnas"|"tarjetas"|"comentarios","id":"<uuid>"}
+data: {"op":"nuevo"|"editado"|"borrado","seccion":"columnas"|"tarjetas"|"comentarios"|"imagenes","id":"<uuid>"}
 ```
 
-`id` = la columna (`columnas`) o la tarjeta (`tarjetas` y `comentarios`). Sin datos: re-lee `GET /board` (con un debounce corto: un
-renumerado manda un aviso por tarjeta) o, si está abierta, la tarjeta y sus comentarios. Sin `id:` en el frame (no toca `Last-Event-ID`):
+`id` = la columna (`columnas`) o la tarjeta (`tarjetas`, `comentarios` e `imagenes`). Sin datos: re-lee `GET /board` (con un debounce corto: un
+renumerado manda un aviso por tarjeta) o, si está abierta, la tarjeta, sus comentarios y sus imágenes. Sin `id:` en el frame (no toca `Last-Event-ID`):
 al reconectar, re-lee el tablero.
 
 ## API v1 y MCP (llave)
 
 `GET /api/v1/tablero` · `POST /api/v1/tablero/tarjetas {columna_id, titulo, descripcion?, prioridad?, responsable? (nombre), cliente_id?, vence?, despues_de?}` ·
 `POST /api/v1/tablero/tarjetas/:id/mover {columna_id, despues_de?}` · `POST /api/v1/tablero/tarjetas/:id/comentarios {texto}`.
+La tarjeta de la API/MCP solo gana el contador `imagenes`; subir o ver imágenes es solo de la web.
 MCP: `hayai_tablero_ver`, `hayai_tarjeta_crear`, `hayai_tarjeta_mover`, `hayai_tarjeta_comentar`.

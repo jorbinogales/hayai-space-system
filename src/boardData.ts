@@ -5,6 +5,7 @@ import { useSyncExternalStore } from 'react'
 import { api, type WriteOptions } from './api'
 import { can } from './tenant'
 import { todayISO } from './store'
+import { readBase64 } from './cobroData'
 
 export const PRIORITIES = ['baja', 'media', 'alta', 'urgente'] as const
 export type Priority = (typeof PRIORITIES)[number]
@@ -30,6 +31,7 @@ export interface Card {
   assignee: Person | null
   client: { id: string; name: string } | null
   comments: number
+  images: number
   createdBy: { id: string; name: string }
   createdAt: string
   /** version del CONTENIDO: se manda como If-Match al editar (mover, reordenar y archivar no la cambian) */
@@ -52,6 +54,16 @@ export interface Comment {
   author: Person
   body: string
   editedAt: string | null
+  createdAt: string
+}
+/** Metadatos de una imagen adjunta (el archivo se pide aparte: GET /board/images/:id). */
+export interface Image {
+  id: string
+  cardId: string
+  filename: string
+  mime: 'image/png' | 'image/jpeg' | 'image/webp'
+  size: number
+  uploadedBy: { id: string; name: string }
   createdAt: string
 }
 export interface CardPatch {
@@ -144,12 +156,12 @@ export async function loadMembers(): Promise<Person[]> {
 // ---------- en vivo (SSE «tablero», sin datos; lo reparte live.ts) ----------
 export interface BoardEvent {
   op: 'nuevo' | 'editado' | 'borrado'
-  seccion: 'columnas' | 'tarjetas' | 'comentarios'
+  seccion: 'columnas' | 'tarjetas' | 'comentarios' | 'imagenes'
   id: string
 }
 const cardListeners = new Map<string, Set<() => void>>()
 const cardPending = new Set<string>()
-/** Una tarjeta abierta se entera de que ella o sus comentarios cambiaron (varios avisos seguidos = una sola llamada). */
+/** Una tarjeta abierta se entera de que ella, sus comentarios o sus imagenes cambiaron (varios avisos seguidos = una sola llamada). */
 export function subscribeCard(id: string, f: () => void): () => void {
   const s = cardListeners.get(id) ?? new Set()
   s.add(f)
@@ -171,7 +183,7 @@ const queue = () => {
 }
 export function receiveBoard(e: Partial<BoardEvent> | null | undefined) {
   if (!e) return
-  if ((e.seccion === 'tarjetas' || e.seccion === 'comentarios') && typeof e.id === 'string' && cardListeners.has(e.id)) cardPending.add(e.id)
+  if ((e.seccion === 'tarjetas' || e.seccion === 'comentarios' || e.seccion === 'imagenes') && typeof e.id === 'string' && cardListeners.has(e.id)) cardPending.add(e.id)
   queue()
 }
 /** El stream volvio tras una caida: lo que paso no se reenvia; se re-lee todo. */
@@ -301,9 +313,9 @@ export const deleteCard = (id: string) =>
 export const loadArchived = () => api.get<Card[]>('/board/cards/archived')
 
 // ---------- comentarios (la lista vive en el editor; aqui solo las llamadas y el contador de la tarjeta) ----------
-const bump = (cardId: string, n: number) => {
+const bump = (cardId: string, n: number, field: 'comments' | 'images' = 'comments') => {
   const b = state.board
-  if (b) set({ board: mapCards(b, (c) => (c.id === cardId ? { ...c, comments: Math.max(0, c.comments + n) } : c)) })
+  if (b) set({ board: mapCards(b, (c) => (c.id === cardId ? { ...c, [field]: Math.max(0, c[field] + n) } : c)) })
 }
 export const loadComments = (cardId: string) => api.get<Comment[]>(`/board/cards/${cardId}/comments`)
 export async function addComment(cardId: string, body: string): Promise<Comment> {
@@ -315,4 +327,40 @@ export const editComment = (id: string, body: string) => api.patch<Comment>(`/bo
 export async function removeComment(cardId: string, id: string): Promise<void> {
   await api.del(`/board/comments/${id}`)
   bump(cardId, -1)
+}
+
+// ---------- imagenes (el archivo se baja con TenantImg + imageUrl; aqui los metadatos y el contador de la tarjeta) ----------
+export const MAX_IMAGES = 10
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024
+export const imageUrl = (id: string) => `/api/board/images/${id}`
+
+/** Reduce una foto antes de subirla (las del telefono pasan de 4 MB): si pasa de 1920 px o ~1 MB, la dibuja en un canvas y la exporta a WebP. */
+async function shrink(f: File): Promise<File> {
+  const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' }).catch(() => null)
+  if (!bmp) return f // el servidor decide si es una imagen valida
+  const k = Math.min(1, 1920 / Math.max(bmp.width, bmp.height))
+  if (k === 1 && f.size <= 1_000_000) return bmp.close(), f
+  const cv = document.createElement('canvas')
+  cv.width = Math.round(bmp.width * k)
+  cv.height = Math.round(bmp.height * k)
+  cv.getContext('2d')?.drawImage(bmp, 0, 0, cv.width, cv.height)
+  bmp.close()
+  const out = (type: string) => new Promise<Blob | null>((ok) => cv.toBlob(ok, type, 0.85))
+  let blob = await out('image/webp')
+  if (blob?.type !== 'image/webp') blob = await out('image/jpeg') // Safari no exporta WebP (devuelve PNG): JPEG sí lo hace en todos
+  if (!blob || (blob.type !== 'image/webp' && blob.type !== 'image/jpeg') || (k === 1 && blob.size >= f.size)) return f
+  return new File([blob], `${f.name.replace(/\.[^.]*$/, '')}.${blob.type === 'image/webp' ? 'webp' : 'jpg'}`, { type: blob.type })
+}
+
+export const loadImages = (cardId: string) => api.get<Image[]>(`/board/cards/${cardId}/images`)
+export async function uploadImage(cardId: string, original: File): Promise<Image> {
+  const f = await shrink(original)
+  if (f.size > MAX_IMAGE_BYTES) throw new Error(`«${original.name}» pesa más de 4 MB incluso reducida.`)
+  const im = await api.post<Image>(`/board/cards/${cardId}/images`, { imageBase64: await readBase64(f), filename: f.name.slice(-120) })
+  bump(cardId, 1, 'images')
+  return im
+}
+export async function removeImage(cardId: string, id: string): Promise<void> {
+  await api.del(`/board/images/${id}`)
+  bump(cardId, -1, 'images')
 }

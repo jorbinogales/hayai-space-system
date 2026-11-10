@@ -1223,6 +1223,73 @@ describe('tablero (040)', () => {
     assert.equal((await as(elis, `/board/comments/${NOPE}`, { method: 'DELETE' })).status, 404)
   })
 
+  it('imágenes (041): subir, listar, bajar y borrar; mime; tope de 10; permisos; otro tenant; papelera', async () => {
+    const png = (n: number) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200, n)])
+    const k = (await newCard((await col('Hecho')).id, 'Con imágenes')).id
+    const up = (cookie: string, buf: Buffer, filename?: string, card = k) =>
+      as(cookie, `/board/cards/${card}/images`, { body: { imageBase64: `data:image/png;base64,${buf.toString('base64')}`, ...(filename ? { filename } : {}) } })
+    const file = (cookie: string, imageId: string, tenant?: string) => fetch(`${BASE}/board/images/${imageId}`, { headers: { cookie, ...(tenant ? { 'x-tenant-id': tenant } : {}) } })
+    const before = (await as(elis, `/board/cards/${k}`)).full
+
+    // Subir (Tomas), listar, bajar con los mismos bytes, y la tarjeta cuenta la imagen sin cambiar su versión.
+    const a = png(1)
+    const r = await up(tomas, a, 'foto "uno"\n.png')
+    assert.equal(r.status, 201, JSON.stringify(r.body))
+    assert.deepEqual(shape(r.body), { id: '<uuid>', cardId: '<uuid>', filename: 'foto _uno__.png', mime: 'image/png', size: a.length, uploadedBy: { id: '<uuid>', name: 'Tomas' }, createdAt: '<ts>' })
+    assert.equal(r.body.uploadedBy.id, ids.Tomas)
+    assert.ok(!('data' in r.body))
+    const list = (await as(tomas, `/board/cards/${k}/images`)).body
+    assert.deepEqual(list.map((i: any) => i.id), [r.body.id])
+    assert.ok(list.every((i: any) => !('data' in i)))
+    const f = await file(tomas, r.body.id)
+    assert.deepEqual([f.status, f.headers.get('content-type'), f.headers.get('cache-control'), f.headers.get('content-security-policy')], [200, 'image/png', 'private, max-age=31536000, immutable', "default-src 'none'; sandbox"])
+    assert.ok(Buffer.from(await f.arrayBuffer()).equals(a), 'bytes iguales')
+    const after = (await as(elis, `/board/cards/${k}`)).full
+    assert.deepEqual([after.images, after.updatedAt], [1, before.updatedAt])
+    assert.equal((await boardOf()).columns.flatMap((c: any) => c.cards).find((x: any) => x.id === k).images, 1)
+    const noName = (await up(tomas, png(2))).body
+    assert.equal(noName.filename, 'imagen.png')
+    assert.equal((await as(tomas, `/board/images/${noName.id}`, { method: 'DELETE' })).status, 204)
+
+    // Validación: no es imagen (texto o GIF) => 400; vacío/incompleto => 400; sin tarjeta => 404.
+    assert.equal((await up(tomas, Buffer.from('esto no es una imagen, solo texto repetido '.repeat(5)))).status, 400)
+    assert.equal((await up(tomas, Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(200)]))).status, 400)
+    assert.equal((await as(tomas, `/board/cards/${k}/images`, { body: { imageBase64: 'AAAA' } })).status, 400)
+    assert.equal((await up(tomas, png(3), undefined, NOPE)).status, 404)
+
+    // Permisos: la de otro socio no la borra quien no es ADMIN (403); su dueño y un ADMIN sí.
+    const e = (await up(elis, png(4))).body
+    assert.equal((await as(tomas, `/board/images/${e.id}`, { method: 'DELETE' })).status, 403)
+    assert.equal((await as(ines, `/board/cards/${k}/images`)).status, 403) // sin el módulo
+    assert.equal((await as(elis, `/board/images/${r.body.id}`, { method: 'DELETE' })).status, 204) // ADMIN borra la de Tomas
+    assert.equal((await as(elis, `/board/images/${r.body.id}`, { method: 'DELETE' })).status, 404)
+    assert.equal((await file(elis, r.body.id)).status, 404)
+
+    // Otro tenant: listar, bajar y borrar => 404, y la imagen sigue ahí.
+    assert.equal((await inDos(`/board/cards/${k}/images`)).status, 404)
+    assert.equal((await file(bruno, e.id, dos)).status, 404)
+    assert.equal((await inDos(`/board/images/${e.id}`, { method: 'DELETE' })).status, 404)
+    assert.equal((await file(elis, e.id)).status, 200)
+
+    // Papelera: con la tarjeta en la papelera la imagen no se sirve ni se borra; al restaurarla vuelve sola.
+    assert.equal((await as(elis, `/board/cards/${k}`, { method: 'DELETE' })).status, 204)
+    assert.equal((await file(elis, e.id)).status, 404)
+    assert.equal((await as(elis, `/board/images/${e.id}`, { method: 'DELETE' })).status, 404)
+    assert.equal((await as(elis, `/board/cards/${k}/images`)).status, 404)
+    const tr = (await as(elis, '/trash')).body.find((t: any) => t.entity === 'tarjeta' && t.label === 'Con imágenes')
+    assert.equal((await as(elis, `/trash/${tr.id}/restore`, { body: {} })).status, 200)
+    assert.equal((await file(elis, e.id)).status, 200)
+    assert.deepEqual((await as(elis, `/board/cards/${k}/images`)).body.map((i: any) => i.id), [e.id])
+
+    // Tope de 10: la 11 => 400 {codigo:'max_imagenes'}; borrar una deja subir otra.
+    for (let i = 0; i < 9; i++) assert.equal((await up(elis, png(10 + i))).status, 201)
+    const over = await up(elis, png(99))
+    assert.deepEqual([over.status, over.body.codigo], [400, 'max_imagenes'])
+    assert.equal((await as(elis, `/board/cards/${k}`)).body.images, 10)
+    assert.equal((await as(elis, `/board/images/${e.id}`, { method: 'DELETE' })).status, 204)
+    assert.equal((await up(elis, png(98))).status, 201)
+  })
+
   it('aislamiento: nada del tablero de HAYAI se ve ni se toca desde otro tenant', async () => {
     const k = ids.editable
     const hph = (await col('Por hacer')).id

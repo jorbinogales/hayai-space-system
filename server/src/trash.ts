@@ -124,14 +124,16 @@ async function snapshot(c: PoolClient, entity: Entity, entityId: string): Promis
     return { root, children: { chat_mentions: mentions }, label: flat.length > 80 ? `${flat.slice(0, 80)}…` : flat, detail: `Mensaje de ${author ?? 'un astronauta'} en el chat${mentions.length ? ` (${plural(mentions.length, 'mención', 'menciones')})` : ''}` }
   }
   if (entity === 'tarjeta') {
-    // Los comentarios mueren con la tarjeta (CASCADE): viajan en la foto.
+    // Los comentarios mueren con la tarjeta (CASCADE): viajan en la foto. Las imágenes (board_card_images) NO: se quedan en su tabla
+    // (el bytea en jsonb es el doble) y la migración 041 las purga al salir la fila de trash. Si cambia el formato children.board_cards, revisa ese trigger.
     const comments = await rows(c, 'SELECT * FROM board_card_comments WHERE card_id = $1 AND tenant_id = $T', [entityId])
     const col = (await one(c, 'SELECT name FROM board_columns WHERE id = $1 AND tenant_id = $T', [root.column_id]))?.name
     const parts = [col && `Tarjeta de «${col}»`, comments.length ? plural(comments.length, 'comentario', 'comentarios') : null]
     return { root, children: { board_card_comments: comments }, label: String(root.title), detail: parts.filter(Boolean).join(', ') || null }
   }
   if (entity === 'columna') {
-    // La columna se lleva TODAS sus tarjetas (archivadas incluidas) y sus comentarios.
+    // La columna se lleva TODAS sus tarjetas (archivadas incluidas) y sus comentarios. Las imágenes de esas tarjetas no viajan en la foto
+    // (se quedan en su tabla; la 041 las purga leyendo data.children.board_cards: si cambia ese formato, revisa el trigger).
     const cards = await rows(c, 'SELECT * FROM board_cards WHERE column_id = $1 AND tenant_id = $T', [entityId])
     const comments = await rows(c, 'SELECT * FROM board_card_comments WHERE card_id = ANY($1::uuid[]) AND tenant_id = $T', [cards.map((k) => k.id)])
     return { root, children: { board_cards: cards, board_card_comments: comments }, label: String(root.name), detail: `Columna del tablero, ${plural(cards.length, 'tarjeta', 'tarjetas')}` }

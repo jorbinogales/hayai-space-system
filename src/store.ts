@@ -25,8 +25,8 @@ export interface Movement {
   series?: { id: string; index: number; total: number } | null
 }
 
-/** Texto del movimiento: el concepto y, si es recurrente, su posicion ("Pago mensual 3/12"). */
-export const moveLabel = (m: { concept: string; series?: { index: number; total: number } | null }) => (m.series ? `${m.concept} ${m.series.index}/${m.series.total}` : m.concept)
+/** Texto del movimiento: solo el concepto, sin numeracion de serie ("2/12" se confundia con una fecha). */
+export const moveLabel = (m: { concept: string }) => m.concept
 export interface ClientLink {
   etiqueta: string
   url: string

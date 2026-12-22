@@ -34,6 +34,8 @@ export interface Card {
   images: number
   createdBy: { id: string; name: string }
   createdAt: string
+  /** token del enlace público (/compartido/<token>); null = no se comparte */
+  shareToken: string | null
   /** version del CONTENIDO: se manda como If-Match al editar (mover, reordenar y archivar no la cambian) */
   updatedAt: string
 }
@@ -310,6 +312,9 @@ export const deleteCard = (id: string) =>
     (b) => dropCard(b, id),
     () => api.del(`/board/cards/${id}`),
   )
+/** Crea (o recupera) el enlace público de la tarjeta. */
+export const shareCard = async (id: string) => `${location.origin}/compartido/${(await api.post<{ token: string }>(`/board/cards/${id}/share`)).token}`
+export const unshareCard = (id: string) => api.del(`/board/cards/${id}/share`)
 export const loadArchived = () => api.get<Card[]>('/board/cards/archived')
 
 // ---------- comentarios (la lista vive en el editor; aqui solo las llamadas y el contador de la tarjeta) ----------

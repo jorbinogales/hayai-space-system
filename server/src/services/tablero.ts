@@ -2,6 +2,7 @@
 // La web (routes/board.ts) usa estas funciones con su forma (camelCase); la API v1 y el MCP, las `op` del final (español, snake_case).
 // Orden: el cliente manda la columna y `after_id` (null = arriba; sin él = al final); la posición la calcula el servidor dentro de la
 // transacción, tras bloquear el padre (la columna destino o el tablero). Ver `slot`.
+import { randomBytes } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { recordActivity } from '../activity.ts'
@@ -68,7 +69,7 @@ async function slot(c: PoolClient, kind: keyof typeof ORDER, parentId: string, a
 }
 
 // ---------- lectura ----------
-const CARD_SELECT = `SELECT k.id, k.column_id, k.position, k.title, k.description, k.priority, k.due_date, k.archived_at, k.created_at, k.updated_at,
+const CARD_SELECT = `SELECT k.id, k.column_id, k.position, k.title, k.description, k.priority, k.due_date, k.archived_at, k.share_token, k.created_at, k.updated_at,
     cu.id AS by_id, cu.name AS by_name, au.id AS a_id, au.name AS a_name, au.avatar AS a_avatar, cl.id AS c_id, cl.name AS c_name,
     (SELECT count(*)::int FROM board_card_comments m WHERE m.tenant_id = k.tenant_id AND m.card_id = k.id) AS comments,
     (SELECT count(*)::int FROM board_card_images i WHERE i.tenant_id = k.tenant_id AND i.card_id = k.id) AS images
@@ -91,6 +92,7 @@ const cardOut = (r: any) => ({
   images: r.images as number,
   createdBy: { id: r.by_id as string, name: r.by_name as string },
   createdAt: stamp(r.created_at)!,
+  shareToken: r.share_token as string | null, // enlace público /compartido/<token>; null = no se comparte
   updatedAt: stamp(r.updated_at)!, // versión del contenido: va en If-Match al editar
 })
 export type Card = ReturnType<typeof cardOut>
@@ -228,6 +230,61 @@ export async function setArchived(cardId: string, archived: boolean): Promise<Ca
   const { rowCount } = await pool.query('UPDATE board_cards SET archived_at = CASE WHEN $3 THEN COALESCE(archived_at, now()) END WHERE tenant_id = $1 AND id = $2', [tid(), cardId, archived])
   if (!rowCount) throw new HttpError(404, 'Tarjeta no encontrada')
   return card(pool, cardId)
+}
+
+// ---------- enlace público (migración 042) ----------
+/** Token del enlace público. Atómico: si ya se comparte devuelve el mismo. No toca la versión del contenido. */
+export async function shareCard(cardId: string): Promise<{ token: string }> {
+  const { rows } = await pool.query('UPDATE board_cards SET share_token = COALESCE(share_token, $3) WHERE tenant_id = $1 AND id = $2 RETURNING share_token', [tid(), cardId, randomBytes(24).toString('base64url')])
+  if (!rows[0]) throw new HttpError(404, 'Tarjeta no encontrada')
+  return { token: rows[0].share_token as string }
+}
+/** Revoca el enlace: el token se pierde; volver a compartir crea otro. */
+export async function unshareCard(cardId: string): Promise<void> {
+  const { rowCount } = await pool.query('UPDATE board_cards SET share_token = NULL WHERE tenant_id = $1 AND id = $2', [tid(), cardId])
+  if (!rowCount) throw new HttpError(404, 'Tarjeta no encontrada')
+}
+// Lecturas SIN sesión ni tenant en contexto (no usar tid()): la llave es el token. Solo tenants activos y tarjetas vivas (no en la papelera).
+/** Lo que se ve en el enlace público: sin comentarios, ni autores, ni ids internos (salvo los de sus imágenes). */
+export async function sharedCard(token: string) {
+  const r = (
+    await pool.query(
+      `SELECT k.title, k.description, k.priority, k.due_date, col.name AS column_name, au.name AS assignee_name, cl.name AS client_name,
+         ARRAY(SELECT i.id::text FROM board_card_images i WHERE i.tenant_id = k.tenant_id AND i.card_id = k.id ORDER BY i.created_at, i.id) AS images
+       FROM board_cards k /* todos los tenants */
+       JOIN tenants t ON t.id = k.tenant_id AND t.active
+       JOIN board_columns col ON col.tenant_id = k.tenant_id AND col.id = k.column_id
+       LEFT JOIN users au ON au.id = k.assignee_id
+       LEFT JOIN clients cl ON cl.tenant_id = k.tenant_id AND cl.id = k.client_id
+       WHERE k.share_token = $1`,
+      [token],
+    )
+  ).rows[0]
+  if (!r) return null
+  return {
+    token,
+    title: r.title as string,
+    description: r.description as string | null,
+    priority: r.priority as string,
+    dueDate: r.due_date as string | null,
+    column: r.column_name as string,
+    assignee: r.assignee_name as string | null,
+    client: r.client_name as string | null,
+    images: r.images as string[],
+  }
+}
+/** Una imagen de la tarjeta compartida; null si el token no vale o la imagen no es de esa tarjeta. */
+export async function sharedImage(token: string, imageId: string) {
+  const r = (
+    await pool.query(
+      `SELECT i.data, i.mime FROM board_cards k /* todos los tenants */
+       JOIN tenants t ON t.id = k.tenant_id AND t.active
+       JOIN board_card_images i ON i.tenant_id = k.tenant_id AND i.card_id = k.id
+       WHERE k.share_token = $1 AND i.id = $2`,
+      [token, imageId],
+    )
+  ).rows[0]
+  return r ? { data: r.data as Buffer, mime: r.mime as string } : null
 }
 
 // ---------- comentarios ----------

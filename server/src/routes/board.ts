@@ -2,7 +2,7 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import {
-  addComment, addImage, archivedCards, board, boardMembers, card, createCard, createColumn, deleteComment, deleteImage, description, editComment, imageFile, listComments, listImages, moveCard, priority, setArchived, updateCard, updateColumn,
+  addComment, addImage, archivedCards, board, boardMembers, card, createCard, createColumn, deleteComment, deleteImage, description, editComment, imageFile, listComments, listImages, moveCard, priority, setArchived, shareCard, unshareCard, updateCard, updateColumn,
 } from '../services/tablero.ts'
 import { LOGO_EXT, MAX_LOGO_BYTES, sniffLogo } from '../clientLogo.ts'
 import { pool } from '../db.ts'
@@ -78,6 +78,15 @@ boardRouter.post('/cards/:id/archive', async (req, res) => {
 })
 boardRouter.post('/cards/:id/unarchive', async (req, res) => {
   res.json(await setArchived(idParam(req.params.id), false))
+})
+
+// Enlace público /compartido/<token>: compartir dos veces da el mismo; revocar lo anula para siempre.
+boardRouter.post('/cards/:id/share', async (req, res) => {
+  res.json(await shareCard(idParam(req.params.id)))
+})
+boardRouter.delete('/cards/:id/share', async (req, res) => {
+  await unshareCard(idParam(req.params.id))
+  res.status(204).end()
 })
 
 boardRouter.delete('/cards/:id', async (req, res) => {

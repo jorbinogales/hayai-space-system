@@ -42,6 +42,8 @@ Crear o mover recibe `afterId` = el id del elemento (de la columna destino / del
 | `POST /board/cards/:id/move` | `{columnId, afterId?}` (sirve para reordenar en la misma columna) | `Card` |
 | `POST /board/cards/:id/archive` · `/unarchive` | `{}` | `Card` (vuelve a su lugar) |
 | `DELETE /board/cards/:id` | — | 204. A la papelera (`tarjeta`) con sus comentarios |
+| `POST /board/cards/:id/share` | `{}` | `{token}`: enlace público `/compartido/<token>` (repetirlo da el mismo) |
+| `DELETE /board/cards/:id/share` | — | 204. Revoca el enlace; volver a compartir crea otro |
 | `GET /board/cards/:id/comments` | — | `Comment[]` (del más viejo al más nuevo) |
 | `POST /board/cards/:id/comments` | `{body (≤4000)}` | 201 `Comment` |
 | `PATCH /board/comments/:id` | `{body}` | `Comment` (marca `editedAt`) · 403 si no es el autor ni ADMIN |
@@ -58,6 +60,10 @@ Imágenes:
 - Subir o borrar una imagen **no** cambia `updatedAt` de la tarjeta (If-Match); `Card.images` es el contador.
 - Papelera: las imágenes **no** viajan en la foto de `trash`. Con la tarjeta (o su columna) en la papelera siguen en la tabla pero no se sirven
   (404 al listar, bajar o borrar); al restaurar la tarjeta vuelven solas; al purgarla o vencer, un trigger de la 041 las borra.
+
+Enlace público (`/compartido/<token>`, fuera de `/api`, sin sesión): página HTML de solo lectura y no indexable con título, descripción, estado,
+prioridad, responsable, fecha, cliente e imágenes. Nunca comentarios. `Card.shareToken` = el token o `null`. 404 si se revocó, si la tarjeta está
+en la papelera o si el tenant está inactivo; archivada sí se lee. Restaurarla de la papelera revive el mismo enlace.
 
 Notas:
 - En PATCH, campo ausente = no cambia; `null` = lo borra (`description`, `assigneeId`, `clientId`, `dueDate`). `description: ''` = sin descripción.

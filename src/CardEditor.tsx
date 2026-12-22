@@ -26,7 +26,9 @@ import {
   moveCard,
   removeComment,
   removeImage,
+  shareCard,
   subscribeCard,
+  unshareCard,
   updateCard,
   uploadImage,
   useBoard,
@@ -56,7 +58,7 @@ const draftOf = (c: Card | null | undefined): Draft => ({
 const msg = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback)
 
 /** Resumen de la tarjeta para enviarlo por WhatsApp (sin comentarios ni imágenes: son internos). */
-function shareText(c: Card, column: string): string {
+function shareText(c: Card, column: string, url: string): string {
   const d = [...(c.description?.trim() ?? '')] // por caracteres: partir un emoji rompe encodeURIComponent
   return [
     `*${c.title}*`,
@@ -65,8 +67,8 @@ function shareText(c: Card, column: string): string {
     c.assignee && `Responsable: ${c.assignee.name}`,
     c.dueDate && `Fecha límite: ${fmtDate(c.dueDate, true)}`,
     c.client && `Cliente: ${c.client.name}`,
-    // ponytail: tope de 1500 para que el enlace no se pase de largo; navigator.share si hiciera falta el texto entero
-    d.length > 0 && `\n${d.length > 1500 ? `${d.slice(0, 1500).join('')}…` : d.join('')}`,
+    d.length > 0 && `\n${d.length > 300 ? `${d.slice(0, 300).join('')}…` : d.join('')}`, // completa en el enlace
+    `\nVer la tarjeta: ${url}`,
   ]
     .filter(Boolean)
     .join('\n')
@@ -221,6 +223,29 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
       if (!archived) close.current()
       else apply(saved)
     }, 'No se pudo archivar la tarjeta.')
+  const share = () => {
+    if (!card) return
+    const w = window.open('', '_blank') // dentro del clic: tras el await el navegador la bloquearía
+    if (w) w.opener = null
+    void run(async () => {
+      try {
+        const href = conTexto('https://wa.me/', shareText(card, columnName, await shareCard(cardId)))
+        if (w) w.location.href = href
+        else window.location.href = href
+      } catch (e) {
+        w?.close()
+        throw e
+      }
+      await refresh()
+    }, 'No se pudo compartir la tarjeta.')
+  }
+  const unshare = () => {
+    if (!window.confirm('¿Dejar de compartir esta tarjeta?\n\nEl enlace que ya enviaste dejará de funcionar.')) return
+    void run(async () => {
+      await unshareCard(cardId)
+      await refresh()
+    }, 'No se pudo dejar de compartir la tarjeta.')
+  }
   const remove = () => {
     if (!card) return
     if (!window.confirm(`¿Eliminar la tarjeta "${card.title}"?\n\nIrá a la papelera junto con sus comentarios e imágenes y podrás restaurarla desde «Papelera y archivo».`)) return
@@ -317,9 +342,9 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
           <h2 id="bc-title">{archived ? 'Tarjeta archivada' : edit ? 'Editar tarjeta' : 'Tarjeta'}</h2>
           {card && !edit && (
             <>
-              <a className="x" href={conTexto('https://wa.me/', shareText(card, columnName))} target="_blank" rel="noopener noreferrer" aria-label="Compartir por WhatsApp" title="Compartir por WhatsApp">
+              <button type="button" className="x" disabled={busy} onClick={share} aria-label="Compartir por WhatsApp" title="Compartir por WhatsApp">
                 <Icon name="whatsapp" size={18} />
-              </a>
+              </button>
               <button type="button" className="x" onClick={() => setEdit(true)} aria-label="Editar la tarjeta" title="Editar">
                 <Icon name="edit" size={17} />
               </button>
@@ -489,6 +514,16 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
                 </>
               )}
 
+              {card.shareToken && !edit && (
+                <p className="bd-shared">
+                  <a href={`/compartido/${card.shareToken}`} target="_blank" rel="noopener noreferrer">
+                    Ver enlace público
+                  </a>
+                  <button type="button" className="add" disabled={busy} onClick={unshare}>
+                    Dejar de compartir
+                  </button>
+                </p>
+              )}
               <p className="bd-by">
                 Creada por {card.createdBy.name} {ago(card.createdAt)}
               </p>

@@ -1290,6 +1290,58 @@ describe('tablero (040)', () => {
     assert.equal((await up(elis, png(98))).status, 201)
   })
 
+  it('enlace público (042): compartir, leer sin sesión, no indexable, sin comentarios, revocar, papelera y otro tenant', async () => {
+    const pub = async (path: string) => {
+      const r = await fetch(`http://localhost:${API_PORT}/compartido/${path}`)
+      return { status: r.status, h: r.headers, buf: Buffer.from(await r.arrayBuffer()) }
+    }
+    const share = async (id: string) => (await as(elis, `/board/cards/${id}/share`, { body: {} })).body.token as string
+    const c = (await col('Hecho')).id
+    const k = await newCard(c, 'Pública <script>alert(1)</script>', { description: 'Uno & "dos"', dueDate: '2026-12-01' })
+    const other = await newCard(c, 'Privada')
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200, 7)])
+    const up = async (id: string) => (await as(elis, `/board/cards/${id}/images`, { body: { imageBase64: png.toString('base64') } })).body.id
+    const img = await up(k.id)
+    const otherImg = await up(other.id)
+    await as(elis, `/board/cards/${k.id}/comments`, { body: { body: 'secreto interno' } })
+    const before = (await as(elis, `/board/cards/${k.id}`)).full
+    assert.equal(before.shareToken, null)
+
+    const token = await share(k.id)
+    assert.match(token, /^[\w-]{32}$/)
+    assert.equal(await share(k.id), token, 'compartir dos veces da el mismo enlace')
+    const now = (await as(elis, `/board/cards/${k.id}`)).full
+    assert.deepEqual([now.shareToken, now.updatedAt], [token, before.updatedAt])
+    const p = await pub(token)
+    const html = p.buf.toString()
+    assert.equal(p.status, 200)
+    assert.match(p.h.get('x-robots-tag')!, /noindex/)
+    assert.equal(p.h.get('cache-control'), 'no-store')
+    assert.match(html, /<meta name="robots" content="noindex/)
+    assert.ok(html.includes('Uno &#38; &#34;dos&#34;') && html.includes('1 de diciembre de 2026') && html.includes(img))
+    assert.ok(!html.includes('<script') && !html.includes('secreto interno'))
+    const f = await pub(`${token}/imagenes/${img}`)
+    assert.deepEqual([f.status, f.h.get('content-type'), f.h.get('cache-control')], [200, 'image/png', 'no-store'])
+    assert.ok(f.buf.equals(png))
+    for (const x of [`${token}/imagenes/${otherImg}`, `${token}/imagenes/nada`, `x/imagenes/${img}`, 'x', 'null']) assert.equal((await pub(x)).status, 404, x)
+
+    // Solo quien ve el tablero comparte o revoca.
+    assert.equal((await as(ines, `/board/cards/${k.id}/share`, { body: {} })).status, 403)
+    assert.equal((await inDos(`/board/cards/${k.id}/share`, { method: 'POST', body: {} })).status, 404)
+    assert.equal((await inDos(`/board/cards/${k.id}/share`, { method: 'DELETE' })).status, 404)
+
+    // En la papelera no se lee; revocada tampoco, y volver a compartir da otro enlace.
+    assert.equal((await as(elis, `/board/cards/${k.id}`, { method: 'DELETE' })).status, 204)
+    assert.deepEqual([(await pub(token)).status, (await pub(`${token}/imagenes/${img}`)).status], [404, 404])
+    const tr = (await as(elis, '/trash')).body.find((t: any) => t.entity === 'tarjeta' && t.label.startsWith('Pública'))
+    assert.ok(!JSON.stringify(tr).includes(token))
+    assert.equal((await as(elis, `/trash/${tr.id}/restore`, { body: {} })).status, 200)
+    assert.equal((await pub(token)).status, 200)
+    assert.equal((await as(elis, `/board/cards/${k.id}/share`, { method: 'DELETE' })).status, 204)
+    assert.deepEqual([(await pub(token)).status, (await pub(`${token}/imagenes/${img}`)).status], [404, 404])
+    assert.notEqual(await share(k.id), token)
+  })
+
   it('aislamiento: nada del tablero de HAYAI se ve ni se toca desde otro tenant', async () => {
     const k = ids.editable
     const hph = (await col('Por hacer')).id

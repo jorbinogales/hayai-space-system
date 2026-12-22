@@ -11,6 +11,7 @@ import { keysRouter } from './routes/keys.ts'
 import { projectsRouter } from './routes/projects.ts'
 import { tasksRouter } from './routes/tasks.ts'
 import { boardRouter } from './routes/board.ts'
+import { compartidoRouter } from './routes/compartido.ts'
 import { chatRouter } from './routes/chat.ts'
 import { crmRouter } from './routes/crm.ts'
 import { hubRouter } from './routes/hub.ts'
@@ -61,6 +62,9 @@ export function createApp() {
   app.use('/mcp', mcpRouter)
   // Webhook de Meta (firma HMAC sobre el cuerpo crudo; apagado por META_LEADS_ENABLED). Antes de /api: no usa sesion ni CSRF.
   app.use('/api/webhooks/meta', metaRouter)
+
+  // Tarjeta compartida por enlace público (solo lectura, sin sesión): fuera de /api y antes del fallback de la web.
+  app.use('/compartido', compartidoRouter)
 
   const api = express.Router()
   api.use((_req, res, next) => {

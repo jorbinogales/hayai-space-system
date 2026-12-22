@@ -92,6 +92,8 @@
 .bd-view { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px 14px; margin: 0; }
 .bd-view dt { font-size: 0.8rem; color: rgba(244, 235, 221, 0.68); }
 .bd-view dd { margin: 2px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.bd-shared { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0; font-size: 0.9rem; }
+.bd-shared a { color: #ffd27a; }
 .bd-by { margin: 0; font-size: 0.8rem; color: rgba(244, 235, 221, 0.55); }
 .bd-grow { flex: 1; }
 .bd-chosen { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 6px 4px 12px; border-radius: 999px; background: rgba(239, 157, 37, 0.2); color: #ffd27a; font-weight: 600; font-size: 0.9rem; justify-self: start; }
@@ -125,8 +127,8 @@
 .bd-img-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .bd-images li .add { padding: 3px 10px; font-size: 0.78rem; justify-self: start; }
 .bd-img-up { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.bd-zoom { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 56px 16px 16px; border-radius: 22px; background: rgba(10, 7, 4, 0.94); }
-.bd-zoom img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 10px; }
+.bd-zoom { position: fixed; inset: 0; z-index: 5; background: #0a0704; } /* pantalla completa, por encima de la hoja */
+.bd-zoom img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .bd-zoom .x { position: absolute; top: 12px; right: 12px; }
 .bd-arch { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
 .bd-arch li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 12px; background: rgba(255, 255, 255, 0.05); }

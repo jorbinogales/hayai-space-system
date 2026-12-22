@@ -5,7 +5,8 @@ import TenantImg from './TenantImg'
 import { Blobvatar } from './blob'
 import { useModal } from './useModal'
 import { useSession } from './session'
-import { useClients } from './store'
+import { fmtDate, useClients } from './store'
+import { conTexto } from './feedData'
 import { isConflict } from './api'
 import { ago } from './time'
 import {
@@ -18,6 +19,7 @@ import {
   MAX_IMAGES,
   fetchCard,
   imageUrl,
+  isLate,
   loadComments,
   loadImages,
   loadMembers,
@@ -53,7 +55,24 @@ const draftOf = (c: Card | null | undefined): Draft => ({
 })
 const msg = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback)
 
-/** Detalle de una tarjeta (modal): datos editables con If-Match, mover a otra columna, archivar, eliminar y comentarios. */
+/** Resumen de la tarjeta para enviarlo por WhatsApp (sin comentarios ni imágenes: son internos). */
+function shareText(c: Card, column: string): string {
+  const d = [...(c.description?.trim() ?? '')] // por caracteres: partir un emoji rompe encodeURIComponent
+  return [
+    `*${c.title}*`,
+    column && `Estado: ${column}`,
+    `Prioridad: ${PRIORITY_LABEL[c.priority]}`,
+    c.assignee && `Responsable: ${c.assignee.name}`,
+    c.dueDate && `Fecha límite: ${fmtDate(c.dueDate, true)}`,
+    c.client && `Cliente: ${c.client.name}`,
+    // ponytail: tope de 1500 para que el enlace no se pase de largo; navigator.share si hiciera falta el texto entero
+    d.length > 0 && `\n${d.length > 1500 ? `${d.slice(0, 1500).join('')}…` : d.join('')}`,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+/** Detalle de una tarjeta (modal): se abre en lectura y el lápiz muestra los campos (If-Match al guardar), mover a otra columna, archivar, eliminar y comentarios. */
 export default function CardEditor({ cardId, onClose }: { cardId: string; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
   const [zoom, setZoom] = useState<Image | null>(null) // imagen en grande: Escape la cierra a ella, no al editor
@@ -68,6 +87,7 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
   const [note, setNote] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const [edit, setEdit] = useState(false)
   const [cq, setCq] = useState('')
   const [pickOpen, setPickOpen] = useState(false)
   const base = useRef(onBoard?.updatedAt) // la marca de contenido que se vio: va como If-Match
@@ -146,7 +166,8 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setF((d) => ({ ...d, [k]: v }))
 
   const save = async () => {
-    if (!card || busy || !dirty) return
+    if (!card || busy) return
+    if (!dirty) return onClose()
     const title = f.title.trim()
     if (!title) return setErr('La tarjeta necesita un título.')
     const was = draftOf(card)
@@ -160,8 +181,8 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
     setBusy(true)
     setErr('')
     try {
-      apply(await updateCard(card.id, patch, { ifMatch: base.current }))
-      setNote('')
+      await updateCard(card.id, patch, { ifMatch: base.current })
+      close.current()
     } catch (e) {
       if (isConflict(e)) {
         setErr('Alguien cambió esta tarjeta mientras la editabas. Se recargó con la versión actual: revisa y vuelve a aplicar tus cambios.')
@@ -170,6 +191,14 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
     } finally {
       setBusy(false)
     }
+  }
+  const cancel = () => {
+    if (card) apply(card)
+    setNote('')
+    setErr('')
+    setCq('')
+    setEdit(false)
+    ref.current?.focus() // el botón pulsado desaparece
   }
   // tras un conflicto la version del servidor sustituye a los borradores
   const refreshForce = () => fetchCard(cardId).then(apply, () => {})
@@ -203,6 +232,7 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
 
   const columnId = onBoard?.columnId ?? card?.columnId ?? ''
   const cols = board?.columns ?? []
+  const columnName = cols.find((c) => c.id === columnId)?.name ?? ''
 
   const postComment = async () => {
     const t = body.trim()
@@ -284,7 +314,17 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
     <div className="modal" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="sheet bd-sheet" role="dialog" aria-modal="true" aria-labelledby="bc-title" ref={ref} tabIndex={-1}>
         <header>
-          <h2 id="bc-title">{archived ? 'Tarjeta archivada' : 'Tarjeta'}</h2>
+          <h2 id="bc-title">{archived ? 'Tarjeta archivada' : edit ? 'Editar tarjeta' : 'Tarjeta'}</h2>
+          {card && !edit && (
+            <>
+              <a className="x" href={conTexto('https://wa.me/', shareText(card, columnName))} target="_blank" rel="noopener noreferrer" aria-label="Compartir por WhatsApp" title="Compartir por WhatsApp">
+                <Icon name="whatsapp" size={18} />
+              </a>
+              <button type="button" className="x" onClick={() => setEdit(true)} aria-label="Editar la tarjeta" title="Editar">
+                <Icon name="edit" size={17} />
+              </button>
+            </>
+          )}
           <button type="button" className="x" onClick={onClose} aria-label="Cerrar">
             <Icon name="close" size={18} />
           </button>
@@ -313,110 +353,141 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
                   {note}
                 </p>
               )}
-              <label className="field">
-                <span>Título</span>
-                <input value={f.title} maxLength={200} onChange={(e) => set('title', e.target.value)} autoComplete="off" />
-              </label>
-              <label className="field">
-                <span>Descripción</span>
-                <textarea value={f.description} maxLength={4000} rows={4} onChange={(e) => set('description', e.target.value)} placeholder="Detalles, enlaces, acuerdos…" />
-              </label>
+              {edit ? (
+                <>
+                  <label className="field">
+                    <span>Título</span>
+                    <input autoFocus value={f.title} maxLength={200} onChange={(e) => set('title', e.target.value)} autoComplete="off" />
+                  </label>
+                  <label className="field">
+                    <span>Descripción</span>
+                    <textarea value={f.description} maxLength={4000} rows={4} onChange={(e) => set('description', e.target.value)} placeholder="Detalles, enlaces, acuerdos…" />
+                  </label>
 
-              <div className="bd-grid">
-                <label className="field">
-                  <span>Prioridad</span>
-                  <select value={f.priority} onChange={(e) => set('priority', e.target.value as Priority)}>
-                    {PRIORITIES.map((p) => (
-                      <option key={p} value={p}>
-                        {PRIORITY_LABEL[p]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="field">
-                  <span>Responsable</span>
-                  <select value={f.assigneeId} onChange={(e) => set('assigneeId', e.target.value)}>
-                    <option value="">Sin responsable</option>
-                    {people.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="field">
-                  <span>Fecha límite</span>
-                  <input type="date" value={f.dueDate} onChange={(e) => set('dueDate', e.target.value)} />
-                </label>
-                <label className="field">
-                  <span>Mover a…</span>
-                  <select
-                    value={columnId}
-                    disabled={archived || busy}
-                    onChange={(e) => {
-                      if (e.target.value && e.target.value !== columnId) void run(() => moveCard(cardId, e.target.value, undefined), 'No se pudo mover la tarjeta.')
-                    }}
-                  >
-                    {!cols.some((c) => c.id === columnId) && <option value={columnId}>—</option>}
-                    {cols.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-
-              <div className="field">
-                <span id="bc-client">Cliente (opcional)</span>
-                {f.clientId ? (
-                  <div className="bd-chosen">
-                    <span>{clientName}</span>
-                    <button type="button" className="bd-x" aria-label="Quitar el cliente" onClick={() => set('clientId', '')}>
-                      <Icon name="close" size={14} />
-                    </button>
+                  <div className="bd-grid">
+                    <label className="field">
+                      <span>Prioridad</span>
+                      <select value={f.priority} onChange={(e) => set('priority', e.target.value as Priority)}>
+                        {PRIORITIES.map((p) => (
+                          <option key={p} value={p}>
+                            {PRIORITY_LABEL[p]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>Responsable</span>
+                      <select value={f.assigneeId} onChange={(e) => set('assigneeId', e.target.value)}>
+                        <option value="">Sin responsable</option>
+                        {people.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>Fecha límite</span>
+                      <input type="date" value={f.dueDate} onChange={(e) => set('dueDate', e.target.value)} />
+                    </label>
+                    <label className="field">
+                      <span>Mover a…</span>
+                      <select
+                        value={columnId}
+                        disabled={archived || busy}
+                        onChange={(e) => {
+                          if (e.target.value && e.target.value !== columnId) void run(() => moveCard(cardId, e.target.value, undefined), 'No se pudo mover la tarjeta.')
+                        }}
+                      >
+                        {!cols.some((c) => c.id === columnId) && <option value={columnId}>—</option>}
+                        {cols.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   </div>
-                ) : (
-                  <div className="bd-pick">
-                    <input
-                      type="search"
-                      value={cq}
-                      placeholder="Buscar cliente…"
-                      aria-labelledby="bc-client"
-                      autoComplete="off"
-                      onChange={(e) => {
-                        setCq(e.target.value)
-                        setPickOpen(true)
-                      }}
-                      onFocus={() => setPickOpen(true)}
-                      onBlur={() => setPickOpen(false)}
-                    />
-                    {pickOpen && (
-                      <ul role="listbox" aria-label="Clientes">
-                        {results.length === 0 ? (
-                          <li className="none">{clients.length === 0 ? 'No hay clientes disponibles.' : 'Sin resultados.'}</li>
-                        ) : (
-                          results.map((c) => (
-                            <li key={c.id} role="option" aria-selected={false}>
-                              <button
-                                type="button"
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => {
-                                  set('clientId', c.id)
-                                  setCq('')
-                                  setPickOpen(false)
-                                }}
-                              >
-                                {c.name}
-                              </button>
-                            </li>
-                          ))
+
+                  <div className="field">
+                    <span id="bc-client">Cliente (opcional)</span>
+                    {f.clientId ? (
+                      <div className="bd-chosen">
+                        <span>{clientName}</span>
+                        <button type="button" className="bd-x" aria-label="Quitar el cliente" onClick={() => set('clientId', '')}>
+                          <Icon name="close" size={14} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="bd-pick">
+                        <input
+                          type="search"
+                          value={cq}
+                          placeholder="Buscar cliente…"
+                          aria-labelledby="bc-client"
+                          autoComplete="off"
+                          onChange={(e) => {
+                            setCq(e.target.value)
+                            setPickOpen(true)
+                          }}
+                          onFocus={() => setPickOpen(true)}
+                          onBlur={() => setPickOpen(false)}
+                        />
+                        {pickOpen && (
+                          <ul role="listbox" aria-label="Clientes">
+                            {results.length === 0 ? (
+                              <li className="none">{clients.length === 0 ? 'No hay clientes disponibles.' : 'Sin resultados.'}</li>
+                            ) : (
+                              results.map((c) => (
+                                <li key={c.id} role="option" aria-selected={false}>
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => {
+                                      set('clientId', c.id)
+                                      setCq('')
+                                      setPickOpen(false)
+                                    }}
+                                  >
+                                    {c.name}
+                                  </button>
+                                </li>
+                              ))
+                            )}
+                          </ul>
                         )}
-                      </ul>
+                      </div>
                     )}
                   </div>
-                )}
-              </div>
+                </>
+              ) : (
+                <>
+                  <h3 className="bd-view-title">{card.title}</h3>
+                  {card.description?.trim() ? <p className="bd-view-desc">{card.description}</p> : <p className="bd-view-desc none">Sin descripción.</p>}
+                  <dl className="bd-view">
+                    <div>
+                      <dt>Prioridad</dt>
+                      <dd>{PRIORITY_LABEL[card.priority]}</dd>
+                    </div>
+                    <div>
+                      <dt>Responsable</dt>
+                      <dd>{card.assignee?.name ?? 'Sin responsable'}</dd>
+                    </div>
+                    <div>
+                      <dt>Fecha límite</dt>
+                      <dd>{card.dueDate ? `${fmtDate(card.dueDate, true)}${isLate(card) ? ' (vencida)' : ''}` : 'Sin fecha'}</dd>
+                    </div>
+                    <div>
+                      <dt>Columna</dt>
+                      <dd>{columnName || '—'}</dd>
+                    </div>
+                    <div>
+                      <dt>Cliente</dt>
+                      <dd>{card.client?.name ?? 'Sin cliente'}</dd>
+                    </div>
+                  </dl>
+                </>
+              )}
 
               <p className="bd-by">
                 Creada por {card.createdBy.name} {ago(card.createdAt)}
@@ -440,7 +511,7 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
                 ) : (
                   <ul>
                     {images.map((im) => {
-                      const canDelete = !!session && (im.uploadedBy.id === session.id || session.role === 'ADMIN')
+                      const canDelete = edit && !!session && (im.uploadedBy.id === session.id || session.role === 'ADMIN')
                       return (
                         <li key={im.id}>
                           <button type="button" className="bd-img-thumb" onClick={() => setZoom(im)} aria-label={`Ver ${im.filename} en grande`} title={im.filename}>
@@ -456,29 +527,31 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
                     })}
                   </ul>
                 )}
-                <div className="bd-img-up">
-                  <input
-                    ref={fileRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    multiple
-                    hidden
-                    onChange={(e) => {
-                      void pickImages(e.target.files)
-                      e.target.value = ''
-                    }}
-                  />
-                  <button type="button" className="add" disabled={!!upload || !images || images.length >= MAX_IMAGES} onClick={() => fileRef.current?.click()}>
-                    <Icon name="plus" size={15} />
-                    Subir imágenes
-                  </button>
-                  {upload && (
-                    <span className="none" role="status">
-                      Subiendo {Math.min(upload.done + 1, upload.total)} de {upload.total}…
-                    </span>
-                  )}
-                  {images && images.length >= MAX_IMAGES && !upload && <span className="none">Máximo {MAX_IMAGES} imágenes por tarjeta.</span>}
-                </div>
+                {edit && (
+                  <div className="bd-img-up">
+                    <input
+                      ref={fileRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      multiple
+                      hidden
+                      onChange={(e) => {
+                        void pickImages(e.target.files)
+                        e.target.value = ''
+                      }}
+                    />
+                    <button type="button" className="add" disabled={!!upload || !images || images.length >= MAX_IMAGES} onClick={() => fileRef.current?.click()}>
+                      <Icon name="plus" size={15} />
+                      Subir imágenes
+                    </button>
+                    {upload && (
+                      <span className="none" role="status">
+                        Subiendo {Math.min(upload.done + 1, upload.total)} de {upload.total}…
+                      </span>
+                    )}
+                    {images && images.length >= MAX_IMAGES && !upload && <span className="none">Máximo {MAX_IMAGES} imágenes por tarjeta.</span>}
+                  </div>
+                )}
               </section>
 
               <section className="bd-comments" aria-labelledby="bc-cm">
@@ -592,15 +665,25 @@ export default function CardEditor({ cardId, onClose }: { cardId: string; onClos
               ) : (
                 <span className="bd-grow" />
               )}
-              <button type="button" className="ghost" disabled={busy} onClick={toggleArchive}>
-                {archived ? 'Desarchivar' : 'Archivar'}
-              </button>
-              <button type="button" className="ghost danger" disabled={busy} onClick={remove}>
-                Eliminar
-              </button>
-              <button type="button" className="primary" disabled={busy || !dirty || !f.title.trim()} onClick={() => void save()}>
-                Guardar cambios
-              </button>
+              {edit ? (
+                <>
+                  <button type="button" className="ghost" disabled={busy} onClick={cancel}>
+                    Cancelar
+                  </button>
+                  <button type="button" className="primary" disabled={busy || !f.title.trim()} onClick={() => void save()}>
+                    Guardar cambios
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button type="button" className="ghost" disabled={busy} onClick={toggleArchive}>
+                    {archived ? 'Desarchivar' : 'Archivar'}
+                  </button>
+                  <button type="button" className="ghost danger" disabled={busy} onClick={remove}>
+                    Eliminar
+                  </button>
+                </>
+              )}
             </footer>
           </>
         )}
